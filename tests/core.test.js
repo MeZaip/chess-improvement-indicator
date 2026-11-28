@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { BAND, difficulty, expectedScore, getBaseline, improvement, typicalRating } from '../src/core/baseline.js';
+import { difficulty, expectedScore, getBaseline, improvement, typicalGames, typicalRating } from '../src/core/baseline.js';
 import { MIN_GAMES, combineIndicators, computeIndicator } from '../src/core/indicator.js';
 import { applyPageRatings, buildReport } from '../src/core/report.js';
 import { normalizeChesscom } from '../src/providers/chesscom.js';
 import { normalizeLichess } from '../src/providers/lichess.js';
 
 // Hand-made model: typical 1300 → 1900 over 30 → 30000 games, start 900,
-// difficulty from a normal distribution (mean 1500, sd 300).
+// difficulty from a normal distribution (mean 1500, sd 300), and gamesCurve
+// matching typicalGames(1700) ≈ 3000.
 const normT = (r) => {
   const z = (r - 1500) / 300;
   const t = 1 / (1 + 0.2316419 * Math.abs(z));
@@ -18,14 +19,22 @@ const normT = (r) => {
 };
 const blitz = {
   curve: [[30, 1300], [300, 1500], [3000, 1700], [30000, 1900]],
+  gamesCurve: { a: Math.log(3000) - 2 * Math.sqrt(normT(1700)), b: 2 },
+  scale: 1,
   start: 900,
   difficulty: Array.from({ length: 81 }, (_, i) => [i * 50, normT(i * 50)]),
   reliableMax: 2500,
 };
 
 test('every supported time class has a baseline of the current shape', () => {
-  for (const tc of ['bullet', 'blitz', 'rapid', 'classical']) assert.ok(getBaseline('lichess', tc)?.curve.length);
-  for (const tc of ['bullet', 'blitz', 'rapid']) assert.ok(getBaseline('chesscom', tc)?.difficulty.length);
+  for (const tc of ['bullet', 'blitz', 'rapid', 'classical']) {
+    const b = getBaseline('lichess', tc);
+    assert.ok(b?.curve.length && b?.difficulty.length && b?.gamesCurve && b?.scale > 0);
+  }
+  for (const tc of ['bullet', 'blitz', 'rapid']) {
+    const b = getBaseline('chesscom', tc);
+    assert.ok(b?.curve.length && b?.difficulty.length && b?.gamesCurve && b?.scale > 0);
+  }
 });
 
 test('typical rating interpolates in log-games and clamps outside the curve', () => {
@@ -37,21 +46,25 @@ test('typical rating interpolates in log-games and clamps outside the curve', ()
   assert.ok(far > 1900 && Math.abs(far - 2100) < 20, `extrapolated ${far}`);
 });
 
-test('ii is 1 at the typical rating, linear inside the band', () => {
-  const at = (r) => improvement(blitz, r, 3000).ii;
-  assert.ok(Math.abs(at(1700) - 1) < 1e-9);
-  assert.ok(Math.abs(at(1300) - 0.5) < 1e-9); // (1300-900)/(1700-900)
-  assert.ok(Math.abs(at(1700 + BAND) - (1700 + BAND - 900) / 800) < 1e-9);
-  assert.equal(at(800), 0, 'never negative');
+test('ii is 1 when both rating and games match typical, and strictly penalises stagnation', () => {
+  const res = improvement(blitz, 1700, 3000);
+  assert.ok(Math.abs(res.ii - 1) < 1e-6);
+  assert.ok(Math.abs(res.typicalGames - 3000) < 1);
+  // 10× more games at the same rating drops ii substantially (well below 0.6x)
+  const stuck = improvement(blitz, 1700, 30000).ii;
+  assert.ok(stuck < 0.55, `stuck at 10× games: ${stuck}`);
+  // very low ratings never produce NaN or negative values
+  assert.ok(improvement(blitz, 100, 3000).ii >= 0);
+  assert.ok(typicalGames(blitz, 2000) > typicalGames(blitz, 1500));
 });
 
-test('ii is continuous and increasing, and Elo above the band weighs more', () => {
+test('ii is continuous and increasing, and harder Elo weighs more', () => {
   const at = (r) => improvement(blitz, r, 3000).ii;
   let prev = -1;
   for (let r = 900; r <= 3200; r += 10) {
     const v = at(r);
     assert.ok(v > prev, `increasing at ${r}`);
-    assert.ok(v - prev < 0.5 || prev < 0, `no jump at ${r}`);
+    assert.ok(v - prev < 0.8 || prev < 0, `no jump at ${r}`);
     prev = v;
   }
   const step = (r) => at(r + 100) - at(r);
@@ -60,6 +73,15 @@ test('ii is continuous and increasing, and Elo above the band weighs more', () =
 
 test('more experience lowers ii for the same rating', () => {
   assert.ok(improvement(blitz, 2000, 300).ii > improvement(blitz, 2000, 30000).ii);
+});
+
+test('real baselines penalise 100k games stuck at 1100 strongly', () => {
+  for (const tc of ['bullet', 'blitz', 'rapid']) {
+    const lc = improvement(getBaseline('lichess', tc), 1100, 100000).ii;
+    const cc = improvement(getBaseline('chesscom', tc), 1100, 100000).ii;
+    assert.ok(lc < 0.15, `lichess ${tc} 1100@100k = ${lc}`);
+    assert.ok(cc < 0.35, `chesscom ${tc} 1100@100k = ${cc}`);
+  }
 });
 
 test('flags and expected score', () => {

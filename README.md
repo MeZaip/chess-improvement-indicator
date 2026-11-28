@@ -4,8 +4,9 @@ Chrome extension (Manifest V3) that adds an **improvement indicator (ii)** to
 player profiles on **lichess.org** and **chess.com**, inspired by the osu!
 improvement indicator.
 
-`ii = 1.5x` means: *this player climbed about 1.5× as far as a typical
-player with the same amount of experience.*
+`ii = 1.00x` is the median player. Higher means a higher rating for the
+experience and/or fewer games needed to reach that rating; lower means the
+opposite (details below).
 
 Privacy: the extension has no server and collects nothing; see the
 [privacy policy](docs/privacy.md).
@@ -17,26 +18,35 @@ For each platform × time class (fitted on a random sample of players):
 - **typical(E)** – median rating of players with `E` effective games
   (games in this time class + games in other time classes × transfer weight,
   see below)
-- **start** – rating of weak beginners (10th percentile at minimal experience)
-- **difficulty t(r)** – `−ln P(rating ≥ r)`: how rare a rating is
+- **difficulty t(r)** – `−ln P(rating ≥ r)`: how rare a rating is in the
+  population
+- **typicalGames(r)** – typical effective games of players at rating `r`,
+  fitted as `ln G_typ(r) = a + b · √t(r)` over rating buckets up to the 95th
+  percentile
 
 For a player with rating `r` and `E` effective games, `T = typical(E)`:
 
 ```
-r ≤ T + 150:   ii = (r − start) / (T − start)          plain Elo, linear
-r > T + 150:   same, but each Elo above T + 150 counts t'(r) / t'(T + 150) Elo
+I_rating = t(r) / t(T)                              how rare your rating is vs. peers with E games
+I_effort = ((typicalGames(r) + 150) / (E + 150))^0.6  how few games you needed vs. peers at rating r
+ii       = √(I_rating · I_effort) / scale           normalised so population median = 1.00x
 ```
 
-- `ii = 1.00x` exactly at the typical rating; median over the sample ≈ 1.00x.
-- **±150 Elo around typical is linear on purpose** – that's about the size of
-  normal rating fluctuation, so a good or bad week doesn't swing the number.
-- **Above that, harder Elo weighs more**: going 2200 → 2300 counts for more
-  than 1500 → 1600, because far fewer players get there.
-- Same rating with more games → lower ii.
+- `ii = 1.00x` is the weighted population median, with closely matched
+  quantiles across both Lichess and chess.com (`p10 ≈ 0.37x`, `p90 ≈ 2.6x`).
+- **Combines both directions**: comparing against peers at the same rating
+  (`I_effort`) properly penalises high-volume stagnation (e.g. 100k games
+  stuck at 1100), while `I_rating` prevents fresh low-rated accounts from
+  getting inflated scores.
+- **Harder Elo naturally weighs more** everywhere through `t(r)`, without a
+  kink or arbitrary start rating, while staying calm on ordinary ±150 Elo
+  fluctuations.
+- Same rating with more games → strictly lower ii; higher rating with the
+  same games → strictly higher ii.
 
-The details panel also shows the **expected score against a typical player
-with your experience** (Elo formula `1 / (1 + 10^((T − r)/400))`), e.g.
-"scores ~65% vs typical".
+The details panel also shows the **typical games at your rating**, the
+**typical rating at your experience**, and the **expected score against a
+typical player with your experience** (Elo formula `1 / (1 + 10^((T − r)/400))`).
 
 Notes shown when they apply:
 - `~1.92x` – rating above what the random sample covers; the difficulty scale
@@ -128,6 +138,11 @@ data is kept for reference only.
 3. Difficulty: kernel-smoothed survival function of ratings (50 Elo
    bandwidth); above the last 30 players, a normal tail anchored at the 80th
    percentile and continuous with the data.
+4. Games-at-rating curve: bucket players by rating up to the 95th percentile,
+   take the weighted median of effective games per bucket, and fit
+   `ln G_typ(r) = a + b · √t(r)` by weighted least squares.
+5. Scale: divide raw `ii` by its weighted population median so every platform
+   and time class is centred at `1.00x`.
 
 `npm run fit -- --dry-run` prints the experience curve, the ii distribution
 over the sample and example values without writing anything. Time classes

@@ -14,15 +14,13 @@ export const MAX_II = 20;
 /**
  * Improvement indicator for one time class.
  *
- *   ii ≈ (your rating − start level) / (typical rating − start level)
+ * Combines two complementary comparisons (see baseline.js):
+ *   - rating difficulty t(r) vs. typical difficulty at your experience t(T(E))
+ *   - typical effective games at your rating G_typ(r) vs. your experience E
  *
- * where "typical" is the median rating of players with the same experience
- * (effective games, see effort.js), and Elo far above typical is weighted by
- * how hard it is to reach (see baseline.js).
- *
- * ii = 1   → typical for your experience
- * ii = 2   → you climbed about twice as far as typical with that experience
- * ii = 0.5 → half as far
+ * ii = 1   → typical for your rating and experience
+ * ii = 2   → progressed roughly twice as strongly/efficiently as typical
+ * ii = 0.5 → half as strongly/efficiently
  *
  * @param {{rating:number, games:number, provisional:boolean}} perf
  * @param {object} baseline  see baseline.js
@@ -36,7 +34,7 @@ export function computeIndicator(perf, baseline, effort = perf.games, { linked =
       status: 'insufficient',
       reason: perf.provisional ? 'provisional' : 'few_games',
       minGames,
-      ii: null, typical: null, expectedScore: null, flags: {},
+      ii: null, typical: null, typicalGames: null, expectedScore: null, flags: {},
     };
   }
   const r = improvement(baseline, perf.rating, effort);

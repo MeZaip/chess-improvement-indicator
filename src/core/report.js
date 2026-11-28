@@ -7,7 +7,8 @@ import { AVG_GAME_SECONDS, TIME_CLASSES, estimatePlaytimeSeconds } from './timeC
  * Turn a normalized player (see providers/*) into the report the badge shows.
  * Pure function — no network, no chrome APIs — so it is unit-testable.
  *
- * Per time class:  ii = medianEffectiveGamesAtRating / yourEffectiveGames
+ * Per time class:  hybrid ii combining rating difficulty at your experience
+ *                  with typical effective games at your rating (baseline.js)
  * Headline:        geometric mean of the per-class ii, weighted by the
  *                  TIME spent in each class (a classical game weighs ~25
  *                  bullet games here).

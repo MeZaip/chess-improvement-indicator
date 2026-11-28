@@ -156,6 +156,88 @@ export function fitDifficulty(ratings, { weights = null, step = 25, bandwidth = 
 }
 
 // ---------------------------------------------------------------------------
+// 2b) Games-at-rating curve: ln G_typ(r) = a + b · √t(r).
+//
+// Bucket players by rating (up to the 95th percentile, where players mostly
+// progressed online rather than arriving already strong from OTB), take the
+// weighted median of effective games per bucket, and fit weighted OLS against
+// √t(r). The √t(r) transform sits right between ln(t) (too harsh on top GMs
+// with many games) and linear t (too steep above 2200), matching real data
+// with R² ≈ 0.93–0.99.
+
+function interpKnots(knots, x) {
+  const n = knots.length;
+  if (n === 1) return knots[0][1];
+  let i = 1;
+  if (x >= knots[n - 1][0]) i = n - 1;
+  else if (x > knots[0][0]) while (knots[i][0] < x) i++;
+  const [x1, y1] = knots[i - 1];
+  const [x2, y2] = knots[i];
+  return x2 === x1 ? y1 : y1 + ((x - x1) / (x2 - x1)) * (y2 - y1);
+}
+
+/**
+ * @param {{rating:number, games:number, weight?:number}[]} points
+ * @param {[number,number][]} diffKnots  from fitDifficulty()
+ * @returns {{a:number, b:number, r2:number, bins:object[]}}
+ */
+export function fitGamesCurve(points, diffKnots, { step = 150, minBin = 15, maxQuantile = 0.95 } = {}) {
+  const tOf = (r) => Math.max(interpKnots(diffKnots, r), 1e-4);
+  const rCut = weightedQuantile(points.map((p) => ({ v: p.rating, w: p.weight ?? 1 })), maxQuantile);
+  let rMin = Infinity, rMax = -Infinity;
+  for (const p of points) {
+    if (p.rating < rMin) rMin = p.rating;
+    if (p.rating > rMax) rMax = p.rating;
+  }
+  const from = Math.floor(rMin / 100) * 100;
+  const to = Math.ceil(rMax / 100) * 100;
+
+  // Widen the bucket step if data is sparse (e.g. classical) so we get enough buckets.
+  const collectBins = (s) => {
+    const out = [];
+    for (let lo = from; lo < to; lo += s) {
+      const sub = points.filter((p) => p.rating >= lo && p.rating < lo + s);
+      if (sub.length < minBin) continue;
+      const rMed = weightedQuantile(sub.map((p) => ({ v: p.rating, w: p.weight ?? 1 })), 0.5);
+      const gMed = weightedQuantile(sub.map((p) => ({ v: p.games, w: p.weight ?? 1 })), 0.5);
+      if (rMed <= rCut) out.push({ rating: rMed, medianGames: gMed, n: sub.length, x: Math.sqrt(tOf(rMed)) });
+    }
+    return out;
+  };
+
+  let bins = collectBins(step);
+  if (bins.length < 3) bins = collectBins(step * 2);
+  if (bins.length < 2) {
+    const gMed = weightedQuantile(points.map((p) => ({ v: p.games, w: p.weight ?? 1 })), 0.5);
+    return { a: Math.round(Math.log(Math.max(gMed, 1)) * 1e4) / 1e4, b: 0, r2: 0, bins };
+  }
+
+  const sw = bins.reduce((acc, bn) => acc + bn.n, 0);
+  const mx = bins.reduce((acc, bn) => acc + bn.n * bn.x, 0) / sw;
+  const my = bins.reduce((acc, bn) => acc + bn.n * Math.log(bn.medianGames), 0) / sw;
+  let sxy = 0, sxx = 0;
+  for (const bn of bins) {
+    sxy += bn.n * (bn.x - mx) * (Math.log(bn.medianGames) - my);
+    sxx += bn.n * (bn.x - mx) ** 2;
+  }
+  const b = sxx > 0 ? Math.max(sxy / sxx, 0) : 0;
+  const a = my - b * mx;
+  let ssRes = 0, ssTot = 0;
+  for (const bn of bins) {
+    const y = Math.log(bn.medianGames);
+    ssRes += bn.n * (y - (a + b * bn.x)) ** 2;
+    ssTot += bn.n * (y - my) ** 2;
+  }
+  const fitR2 = ssTot > 0 ? 1 - ssRes / ssTot : 0;
+  return {
+    a: Math.round(a * 1e4) / 1e4,
+    b: Math.round(b * 1e4) / 1e4,
+    r2: fitR2,
+    bins: bins.map(({ rating, medianGames, n }) => ({ rating, medianGames, n })),
+  };
+}
+
+// ---------------------------------------------------------------------------
 // 3) Transfer between time classes (see src/core/effort.js).
 
 function r2(xs, ys) {

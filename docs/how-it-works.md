@@ -4,18 +4,21 @@ title: How ii is calculated – Chess Improvement Indicator
 
 # How ii is calculated
 
-**ii** compares how far a player has climbed with a *typical* player who has
-the same amount of experience on the same site.
+**ii** compares a player's rating and number of games with thousands of real
+players on the same site: how rare the rating is for their experience, and how
+many games players at that rating usually need.
 
-- **1.00x** – typical for their experience
-- **2.00x** – climbed about twice as far as typical
-- **0.50x** – half as far
+- **1.00x** – typical (the median player)
+- **above 1.00x** – a higher rating for their experience, or fewer games
+  needed to reach it (2.00x is roughly the top 15–20%)
+- **below 1.00x** – a lower rating for their experience, or many more games
+  than usual at that rating (0.50x is roughly the bottom 15–20%)
 
 ## Experience
 
 Experience is the number of rated games in the time control, plus a share of
 the games played in the other time controls. On Lichess, for example, blitz
-and bullet games count fully towards rapid; on Chess.com, 30% of blitz games
+and bullet games count fully towards rapid; on Chess.com, 20% of blitz games
 count towards bullet. The shares were measured on thousands of real players
 and are shown in the details panel ("counted: …").
 
@@ -30,20 +33,27 @@ Lichess and Chess.com are measured separately – ratings from the two sites
 are never compared or mixed. Hover a value in the panel to see the typical
 rating it was compared with.
 
-## From rating to ii
+## From rating and games to ii
 
-```
-ii = (your rating − start level) / (typical rating − start level)
-```
+**ii** combines two complementary comparisons on the same site:
 
-The *start level* is where weak beginners sit on that site.
+1. **Rating for your experience** – how rare your rating is (`t(r) = −ln P(rating ≥ r)`)
+   compared to the typical rating of players with the same number of effective games.
+2. **Games for your rating** – how many effective games players at your rating
+   typically have, compared to how many you have played (damped so ordinary
+   differences don't swing the number wildly).
 
-- Within about ±150 Elo of the typical rating every Elo point counts the
-  same. That is roughly the size of normal rating swings, so a good or bad
-  week barely moves the number.
-- Further above typical, each Elo counts more, the rarer that rating is.
-  Going from 2300 to 2400 is much harder than from 1500 to 1600, and ii
-  reflects that.
+The two ratios are combined via their geometric mean and calibrated so the
+median player on each site and time control sits at **1.00x**:
+
+- Harder Elo at the top naturally counts for more because far fewer players
+  reach it.
+- Playing tens of thousands of games without climbing lowers **ii** clearly,
+  because other players at that rating needed far fewer games.
+- Ordinary rating swings (±150 Elo) still move the number gently.
+
+Hover a value in the panel to see both the typical games for your rating and
+the typical rating for your experience.
 
 The number on the badge combines the time controls, weighted by the time
 spent in each (a rapid game weighs more than a bullet game).
@@ -78,6 +88,9 @@ spent in each (a rapid game weighs more than a bullet game).
   so a rating change may take a while to show. Lichess is updated
   immediately; results are cached for 10 minutes (use *refresh* in the
   panel).
+- If the Chess.com public API cannot return a player's statistics (it
+  happens for a few accounts), the extension uses the same public numbers
+  that the Chess.com profile page itself loads; the panel says so.
 - The model and its data are open source:
   <https://github.com/MeZaip/chess-improvement-indicator>
 

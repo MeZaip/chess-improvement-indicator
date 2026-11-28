@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Chess Improvement Indicator",
-  "version": "1.0.0",
-  "description": "Shows an improvement indicator on Lichess and Chess.com profiles: how far a player has climbed vs. players with the same experience.",
+  "version": "1.0.1",
+  "description": "Shows an improvement indicator on Lichess and Chess.com profiles: rating vs. games played, compared with thousands of real players.",
   "icons": {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",

@@ -88,7 +88,11 @@
           const v = el('span', 'cii-val', c.status === 'ok' ? fmt(c.ii, { approx: c.flags.extrapolated || c.flags.beyondExperience, capped: c.capped }) : 'n/a');
           if (c.status === 'ok') {
             paint(v, tier(c.ii), { background: false });
+            const gamesLine = c.typicalGames != null
+              ? `Players rated ${c.rating} typically have ~${kGames(c.typicalGames)} games (you have ${kGames(c.effectiveGames)}). `
+              : '';
             v.title =
+              gamesLine +
               `Players with ~${kGames(c.effectiveGames)} games here are usually rated ~${Math.round(c.typical)}` +
               `${c.flags.beyondExperience ? ' (extrapolated – more games than anyone in our sample)' : ''}. ` +
               `Against them you would score ${pct(c.expectedScore)}.`;
@@ -141,7 +145,7 @@
     box.append(
       legend,
       ...(approx ? [el('div', 'cii-foot', '~ estimate: rating rarer, or more games, than anyone in our sample')] : []),
-      el('div', 'cii-foot', 'ii: how far you climbed vs. the median player with the same experience on this site (1.00x = typical). Hover a value for details.'),
+      el('div', 'cii-foot', 'ii: combines your rating vs. peers with the same games and your games vs. peers at the same rating (1.00x = typical). Hover a value for details.'),
       el('div', 'cii-foot', `${Math.round(pt.hours)}h playtime${pt.estimated ? ' (estimated)' : ''}`),
       (() => {
         const line = el('div', 'cii-foot cii-refresh-line', `updated ${ago(report.fetchedAt)} · `);
@@ -155,9 +159,11 @@
         });
         line.append(btn);
         if (report.platform === 'chesscom') {
-          line.append(el('span', null, report.ratingsFromPage
-            ? ' · ratings as shown on this page'
-            : ' · chess.com public data can lag a few hours behind'));
+          line.append(el('span', null, report.statsFromWebsite
+            ? ' · from the chess.com profile page (public API unavailable for this player)'
+            : report.ratingsFromPage
+              ? ' · ratings as shown on this page'
+              : ' · chess.com public data can lag a few hours behind'));
         }
         return line;
       })(),
@@ -209,7 +215,12 @@
   function renderError(anchor, error) {
     closeDetails();
     currentReport = null;
-    const msg = { not_found: 'user not found', rate_limited: 'rate limited, try later', closed: 'account closed' }[error] ?? 'error';
+    const msg = {
+      not_found: 'user not found',
+      stats_unavailable: 'stats temporarily unavailable from the site',
+      rate_limited: 'rate limited, try later',
+      closed: 'account closed',
+    }[error] ?? 'error';
     setContent(getOrCreateBadge(anchor), '!', 'cii-error', `Improvement indicator: ${msg}`);
   }
 
@@ -292,8 +303,8 @@
     document.getElementById(BADGE_ID)?.remove();
   }
 
-  function requestReport(platform, username, force = false, pageRatings = null) {
-    return chrome.runtime.sendMessage({ type: 'getReport', platform, username, force, pageRatings });
+  function requestReport(platform, username, force = false, pageRatings = null, fallbackPerfs = null) {
+    return chrome.runtime.sendMessage({ type: 'getReport', platform, username, force, pageRatings, fallbackPerfs });
   }
 
   // set by run(): reloads the current profile bypassing all caches
@@ -327,7 +338,7 @@
    * fetch the report and render it next to the first matching anchor
    * (or as a floating badge if the site layout changed).
    */
-  function run({ platform, getUsername, anchorSelectors, getPageRatings = null }) {
+  function run({ platform, getUsername, anchorSelectors, getPageRatings = null, getFallbackStats = null }) {
     let current = null;
 
     async function update(force = false) {
@@ -342,8 +353,15 @@
       try {
         const pageRatings = getPageRatings ? await getPageRatings(username).catch(() => null) : null;
         if (current !== username) return;
-        const res = await requestReport(platform, username, force, pageRatings);
+        let res = await requestReport(platform, username, force, pageRatings);
         if (current !== username) return;
+        // the site's API is broken for this player → read the numbers the page itself uses
+        if (!res.ok && res.error === 'stats_unavailable' && getFallbackStats) {
+          const fallbackPerfs = await getFallbackStats(username).catch(() => null);
+          if (current !== username) return;
+          if (fallbackPerfs) res = await requestReport(platform, username, force, pageRatings, fallbackPerfs);
+          if (current !== username) return;
+        }
         res.ok ? renderReport(anchor, res.report) : renderError(anchor, res.error);
       } catch (e) {
         renderError(anchor, 'error');

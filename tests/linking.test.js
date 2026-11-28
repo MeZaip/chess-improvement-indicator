@@ -83,7 +83,7 @@ test('tools/link: chess.com sample → same name on Lichess only if it links bac
 
 test('tools/link: failed lookups stay unchecked so a re-run retries them', async () => {
   const lichessDown = fake(() => new Response('', { status: 429 }));
-  const cc = [{ username: 'x', perfs: {} }];
+  const cc = [{ username: 'xx', perfs: {} }];
   await assert.rejects(linkRecords('chesscom', cc, { lichess: lichessDown, chesscom: null }, { log: () => {} }), { code: 'rate_limited' });
   assert.equal(cc[0].linkCheckedAt, undefined);
 
@@ -94,6 +94,26 @@ test('tools/link: failed lookups stay unchecked so a re-run retries them', async
   assert.equal(r2.pending, 1);
   assert.equal(li[0].linkCheckedAt, undefined);
   assert.deepEqual(li[0].chesscomLinks, ['y00'], 'profile data is kept for the next run');
+});
+
+test('tools/link: batches done before a rate limit are kept; impossible names need no request', async () => {
+  let calls = 0;
+  const lichess = fake((_u, init) => {
+    calls++;
+    if (calls > 1) return new Response('', { status: 429 });
+    return json(init.body.split(',').map((id) => ({ id, username: id, profile: {} })));
+  });
+  const records = Array.from({ length: 301 }, (_, i) => ({ username: `p${i}`, perfs: {} }));
+  records.push({ username: 'name-that-is-way-too-long-for-lichess', perfs: {} });
+  let saves = 0;
+  await assert.rejects(
+    linkRecords('chesscom', records, { lichess, chesscom: null }, { log: () => {}, save: () => saves++ }),
+    { code: 'rate_limited' },
+  );
+  assert.equal(records.filter((r) => r.linkCheckedAt).length, 301, '300 from the first batch + 1 impossible name');
+  assert.equal(records[300].linkCheckedAt, undefined, 'second batch stays unchecked');
+  assert.ok(records.at(-1).linkCheckedAt);
+  assert.ok(saves >= 2);
 });
 
 test('a confirmed linked account lowers the minimum games on this site', () => {

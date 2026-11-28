@@ -5,21 +5,28 @@
 //                   chess.com links → fetch the linked chess.com stats.
 // chesscom records: look up the same name on Lichess in bulk → keep it only
 //                   if that Lichess profile links back to this chess.com name.
+//
+// Progress is recorded after EVERY bulk request (records are mutated in place
+// and `save()` is called), so a rate limit or Ctrl+C never loses the batches
+// that already succeeded.
 
 import { normalizeChesscom } from '../../src/providers/chesscom.js';
 import { normalizeLichess } from '../../src/providers/lichess.js';
 import { chesscomLinksFromLichessProfile } from '../../src/core/linking.js';
 
-const BULK_MAX = 300;
+export const BULK_MAX = 300;
+
+/** Lichess usernames: 2–20 chars, letters/digits/_/-, starting and ending with a letter or digit. */
+export const isValidLichessName = (name) => name.length >= 2 && name.length <= 20 && /^[a-z0-9][a-z0-9_-]*[a-z0-9]$/i.test(name);
 
 /**
- * Bulk Lichess lookup. `answered` holds every id whose batch got a valid
- * response: an id in `answered` but not in `users` really doesn't exist,
- * an id outside `answered` is unknown (request failed) and must be retried.
+ * Bulk Lichess lookup, one batch at a time. For every batch that got a valid
+ * response, `onBatch(batchIds, usersById)` is awaited before the next request:
+ * an id in the batch but not in `usersById` really doesn't exist. A failed
+ * (non-429) batch is skipped and retried on the next run; a persistent 429
+ * throws RateLimitedError after the earlier batches have been handled.
  */
-async function lichessBulk(client, ids, log) {
-  const users = new Map();
-  const answered = new Set();
+async function lichessBulk(client, ids, log, onBatch) {
   for (let i = 0; i < ids.length; i += BULK_MAX) {
     const batch = ids.slice(i, i + BULK_MAX);
     const res = await client.lichess.request('https://lichess.org/api/users', {
@@ -31,10 +38,10 @@ async function lichessBulk(client, ids, log) {
       log(`  lichess bulk: HTTP ${res.status} – ${batch.length} players left for the next run`);
       continue;
     }
+    const users = new Map();
     for (const u of await res.json()) users.set(u.id, u);
-    batch.forEach((id) => answered.add(id));
+    await onBatch(batch, users);
   }
-  return { users, answered };
 }
 
 const LOOKUP_FAILED = Symbol('lookup failed');
@@ -60,9 +67,10 @@ function lichessPerfs(u) {
 /**
  * @param {object[]} records  rows of data/raw/<platform>.jsonl (mutated in place)
  * @param {{lichess:{request}, chesscom:{request}}} client
- * @returns {{checked:number, linked:number}}
+ * @param {{log?:Function, save?:Function}} [opts]  save() is called after each batch
+ * @returns {{checked:number, linked:number, pending:number}}
  */
-export async function linkRecords(platform, records, client, { log = console.error } = {}) {
+export async function linkRecords(platform, records, client, { log = console.error, save = () => {} } = {}) {
   const todo = records.filter((r) => !r.linkCheckedAt);
   const now = new Date().toISOString();
   let linked = 0;
@@ -71,14 +79,18 @@ export async function linkRecords(platform, records, client, { log = console.err
   if (platform === 'lichess') {
     // newer records already carry createdAt + chesscomLinks from collection
     const refetch = todo.filter((r) => !Array.isArray(r.chesscomLinks));
-    const { users } = await lichessBulk(client, refetch.map((r) => r.username.toLowerCase()), log);
-    for (const r of todo) {
-      if (!Array.isArray(r.chesscomLinks)) {
-        const u = users.get(r.username.toLowerCase());
-        if (!u) continue; // failed batch or account gone – retried next run
-        r.createdAt = u.createdAt ?? null;
-        r.chesscomLinks = chesscomLinksFromLichessProfile(u.profile);
+    const byName = new Map(refetch.map((r) => [r.username.toLowerCase(), r]));
+    await lichessBulk(client, [...byName.keys()], log, async (batch, users) => {
+      for (const id of batch) {
+        const r = byName.get(id);
+        const u = users.get(id);
+        r.createdAt = u?.createdAt ?? r.createdAt ?? null;
+        r.chesscomLinks = u ? chesscomLinksFromLichessProfile(u.profile) : []; // missing = closed account
       }
+      save();
+    });
+    for (const r of todo) {
+      if (!Array.isArray(r.chesscomLinks)) continue; // failed batch – retried next run
       let link = null;
       if (r.chesscomLinks.length === 1) {
         const other = await chesscomStats(client, r.chesscomLinks[0]);
@@ -90,25 +102,42 @@ export async function linkRecords(platform, records, client, { log = console.err
       }
       r.linked = link;
       r.linkCheckedAt = now;
-      if (++checked % 500 === 0) log(`  ${checked}/${todo.length} checked, ${linked} linked`);
+      if (++checked % 500 === 0) {
+        log(`  ${checked}/${todo.length} checked, ${linked} linked`);
+        save();
+      }
     }
   } else if (platform === 'chesscom') {
-    const { users, answered } = await lichessBulk(client, todo.map((r) => r.username.toLowerCase()), log);
+    // names that can't exist on Lichess need no request
+    const byName = new Map();
     for (const r of todo) {
       const name = r.username.toLowerCase();
-      if (!answered.has(name)) continue; // failed batch – retried next run
-      const u = users.get(name);
-      r.linked = null;
-      if (u && chesscomLinksFromLichessProfile(u.profile).includes(name)) {
-        const perfs = lichessPerfs(u);
-        if (perfs && Object.keys(perfs).length) {
-          r.linked = { platform: 'lichess', username: u.username, perfs, status: 'confirmed' };
-          linked++;
-        }
+      if (isValidLichessName(name)) byName.set(name, r);
+      else {
+        r.linked = null;
+        r.linkCheckedAt = now;
+        checked++;
       }
-      r.linkCheckedAt = now;
-      checked++;
     }
+    if (checked) save();
+    await lichessBulk(client, [...byName.keys()], log, async (batch, users) => {
+      for (const name of batch) {
+        const r = byName.get(name);
+        const u = users.get(name);
+        r.linked = null;
+        if (u && chesscomLinksFromLichessProfile(u.profile).includes(name)) {
+          const perfs = lichessPerfs(u);
+          if (perfs && Object.keys(perfs).length) {
+            r.linked = { platform: 'lichess', username: u.username, perfs, status: 'confirmed' };
+            linked++;
+          }
+        }
+        r.linkCheckedAt = now;
+        checked++;
+      }
+      save();
+      log(`  ${checked}/${todo.length} checked, ${linked} linked`);
+    });
   }
   return { checked, linked, pending: todo.length - checked };
 }

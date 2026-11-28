@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { difficulty, improvement } from '../src/core/baseline.js';
-import { fitDifficulty, fitTypicalCurve, isotonic, median, normSf, normSfInv, quantile } from '../tools/lib/fit.js';
+import { difficulty, improvement, rawImprovement, typicalGames } from '../src/core/baseline.js';
+import { fitDifficulty, fitGamesCurve, fitTypicalCurve, isotonic, median, normSf, normSfInv, quantile, weightedQuantile } from '../tools/lib/fit.js';
 
 // Deterministic RNG + normal noise so the tests are reproducible.
 function mulberry32(seed) {
@@ -61,11 +61,18 @@ test('end to end: ii over the synthetic population is centred on 1', () => {
   const pts = synthetic(8000, 9);
   const fit = fitTypicalCurve(pts, { minGames: 30 });
   const { knots, reliableMax } = fitDifficulty(pts.map((p) => p.rating));
-  const baseline = { curve: fit.curve, start: fit.start, difficulty: knots, reliableMax };
+  const gamesFit = fitGamesCurve(pts, knots);
+  assert.ok(gamesFit.b > 0 && gamesFit.r2 > 0.7, `gamesFit ${JSON.stringify({ b: gamesFit.b, r2: gamesFit.r2 })}`);
+
+  const draft = { curve: fit.curve, gamesCurve: { a: gamesFit.a, b: gamesFit.b }, scale: 1, start: fit.start, difficulty: knots, reliableMax };
+  const scale = weightedQuantile(pts.map((p) => ({ v: rawImprovement(draft, p.rating, p.games).raw })), 0.5);
+  const baseline = { ...draft, scale };
+
+  assert.ok(typicalGames(baseline, 2000) > typicalGames(baseline, 1400));
   const iis = pts.map((p) => improvement(baseline, p.rating, p.games).ii).sort((a, b) => a - b);
   const med = quantile(iis, 0.5);
-  assert.ok(Math.abs(med - 1) < 0.08, `median ii ${med}`);
-  assert.ok(quantile(iis, 0.9) > 1.3 && quantile(iis, 0.1) < 0.8);
+  assert.ok(Math.abs(med - 1) < 0.02, `median ii ${med}`);
+  assert.ok(quantile(iis, 0.9) > 1.8 && quantile(iis, 0.1) < 0.6);
 });
 
 test('too little data → null', () => {

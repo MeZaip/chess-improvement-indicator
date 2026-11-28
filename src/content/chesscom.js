@@ -27,4 +27,25 @@ CII.run({
     }
     return Object.keys(out).length ? out : null;
   },
+  // Fallback only when api.chess.com/pub/.../stats is broken for this player:
+  // the same-origin data the profile page itself loads. No cookies are sent.
+  // Undocumented, so any surprise → null (the badge then shows the error).
+  // Checked Nov 2026: keys bullet / lightning (= blitz) / rapid.
+  async getFallbackStats(username) {
+    const res = await fetch(`${location.origin}/callback/member/stats/${encodeURIComponent(username.toLowerCase())}`, { credentials: 'omit' });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const KEYS = { bullet: 'bullet', lightning: 'blitz', rapid: 'rapid' };
+    const out = {};
+    for (const s of Array.isArray(data?.stats) ? data.stats : []) {
+      const tc = KEYS[s?.key];
+      const st = s?.stats;
+      if (!tc || !st) continue;
+      const games = [st.total_win_count, st.total_loss_count, st.total_draw_count].every(Number.isInteger)
+        ? st.total_win_count + st.total_loss_count + st.total_draw_count
+        : st.total_game_count;
+      if (Number.isInteger(st.rating) && Number.isInteger(games) && games > 0) out[tc] = { rating: st.rating, games };
+    }
+    return Object.keys(out).length ? out : null;
+  },
 });

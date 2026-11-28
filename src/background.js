@@ -4,7 +4,7 @@
 
 import { BASELINE_VERSION } from './core/baseline.js';
 import { applyPageRatings, buildReport } from './core/report.js';
-import { fetchChesscomPlayer, tryFetchChesscomPlayer } from './providers/chesscom.js';
+import { fetchChesscomPlayer, perfsFromFallback, tryFetchChesscomPlayer } from './providers/chesscom.js';
 import { fetchLichessPlayer, tryFetchLichessPlayer } from './providers/lichess.js';
 
 const PROVIDERS = {
@@ -56,7 +56,7 @@ async function purgeCache() {
   if (stale.length) await chrome.storage.local.remove(stale);
 }
 
-async function getReport(platform, username, { force = false, pageRatings = null } = {}) {
+async function getReport(platform, username, { force = false, pageRatings = null, fallbackPerfs = null } = {}) {
   purgeCache().catch(() => {});
   const key = `report:v${CACHE_VERSION}:${BASELINE_VERSION}:${platform}:${username.toLowerCase()}`;
 
@@ -71,14 +71,17 @@ async function getReport(platform, username, { force = false, pageRatings = null
     const fetchPlayer = PROVIDERS[platform];
     if (!fetchPlayer) throw new Error(`unknown platform ${platform}`);
     const opts = { fresh: force };
-    const player = await fetchPlayer(username, opts);
+    // fallbackPerfs is only sent after this platform answered 'stats_unavailable'
+    const player = platform === 'chesscom' && fallbackPerfs
+      ? { platform, username, perfs: fallbackPerfs, playTimeSeconds: null, fromWebsite: true }
+      : await fetchPlayer(username, opts);
     const linked = await findLinkedAccount(player, opts);
     entry = { at: Date.now(), player, linked };
     await chrome.storage.local.set({ [key]: entry });
   }
 
   const { player, applied } = applyPageRatings(entry.player, pageRatings);
-  return { ...buildReport(player, entry.linked), fetchedAt: entry.at, ratingsFromPage: applied };
+  return { ...buildReport(player, entry.linked), fetchedAt: entry.at, ratingsFromPage: applied, statsFromWebsite: Boolean(entry.player.fromWebsite) };
 }
 
 // Content scripts send what the page shows; accept only small integers per known time class.
@@ -91,7 +94,11 @@ function sanitizeRatings(r) {
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type !== 'getReport') return false;
-  getReport(msg.platform, msg.username, { force: Boolean(msg.force), pageRatings: sanitizeRatings(msg.pageRatings) })
+  getReport(msg.platform, msg.username, {
+    force: Boolean(msg.force),
+    pageRatings: sanitizeRatings(msg.pageRatings),
+    fallbackPerfs: perfsFromFallback(msg.fallbackPerfs),
+  })
     .then((report) => sendResponse({ ok: true, report }))
     .catch((err) => sendResponse({ ok: false, error: err.code ?? err.message }));
   return true; // keep the channel open for the async response

@@ -1,5 +1,5 @@
 export class ProviderError extends Error {
-  /** @param {'not_found'|'rate_limited'|'closed'|'http'} code */
+  /** @param {'not_found'|'stats_unavailable'|'rate_limited'|'closed'|'http'} code */
   constructor(code, message) {
     super(message ?? code);
     this.code = code;

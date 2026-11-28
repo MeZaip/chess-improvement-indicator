@@ -16,11 +16,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { BASELINES, FIT_META, improvement } from '../src/core/baseline.js';
+import { BASELINES, FIT_META, improvement, rawImprovement, typicalGames } from '../src/core/baseline.js';
 import { defaultTransfer, effectiveGames } from '../src/core/effort.js';
 import { MIN_GAMES } from '../src/core/indicator.js';
 import { TIME_CLASSES } from '../src/core/timeClasses.js';
-import { fitDifficulty, fitTransfer, fitTypicalCurve, quantile } from './lib/fit.js';
+import { fitDifficulty, fitGamesCurve, fitTransfer, fitTypicalCurve, weightedQuantile } from './lib/fit.js';
 import { activityWeights } from './lib/weights.js';
 
 const { values } = parseArgs({
@@ -48,7 +48,7 @@ const linkedPerfs = (s) => (s.linked?.status === 'confirmed' ? s.linked.perfs : 
 const baselines = {};
 for (const [p, tcs] of Object.entries(BASELINES)) {
   baselines[p] = {};
-  for (const [tc, b] of Object.entries(tcs)) if (b?.curve && b?.difficulty) baselines[p][tc] = b;
+  for (const [tc, b] of Object.entries(tcs)) if (b?.curve && b?.difficulty && b?.gamesCurve) baselines[p][tc] = b;
 }
 const meta = structuredClone(FIT_META);
 const report = {};
@@ -102,21 +102,27 @@ for (const [platform, tcs] of Object.entries(PLATFORM_TCS)) {
       continue;
     }
     const diff = fitDifficulty(usable.map((s) => s.perfs[tc].rating), { weights: usable.map(weightOf) });
+    const gamesFit = fitGamesCurve(points, diff.knots, { step: tc === 'classical' ? 200 : 150 });
     const startBorrowed = !hasBeginners(fits[tc]) && platformStart != null;
 
-    const baseline = {
+    const draft = {
       transfer,
       curve: curveFit.curve,
+      gamesCurve: { a: gamesFit.a, b: gamesFit.b },
+      scale: 1,
       start: startBorrowed ? platformStart : curveFit.start,
       difficulty: diff.knots,
       reliableMax: diff.reliableMax,
     };
 
-    // how ii is distributed over the sample itself (sanity check)
-    const iis = usable
-      .map((s, i) => improvement(baseline, s.perfs[tc].rating, points[i].games).ii)
-      .sort((a, b) => a - b);
-    const iiQ = [0.1, 0.25, 0.5, 0.75, 0.9].map((q) => round3(quantile(iis, q)));
+    // Normalise so the weighted population median ii is 1.00x.
+    const rawItems = points.map((pt) => ({ v: rawImprovement(draft, pt.rating, pt.games).raw, w: pt.weight }));
+    const scale = Math.round(weightedQuantile(rawItems, 0.5) * 1e4) / 1e4;
+    const baseline = { ...draft, scale: scale > 0 ? scale : 1 };
+
+    // how ii is distributed over the sample itself (weighted, sanity check)
+    const iiItems = points.map((pt) => ({ v: improvement(baseline, pt.rating, pt.games).ii, w: pt.weight }));
+    const iiQ = [0.1, 0.25, 0.5, 0.75, 0.9].map((q) => round3(weightedQuantile(iiItems, q)));
 
     anyFitted = true;
     baselines[platform][tc] = baseline;
@@ -124,10 +130,11 @@ for (const [platform, tcs] of Object.entries(PLATFORM_TCS)) {
     meta[platform][tc] = {
       players: curveFit.n,
       transfer: tr ? { r2OwnGames: round3(tr.r2Own), r2Effective: round3(tr.r2) } : 'default (not enough players)',
+      gamesCurveR2: round3(gamesFit.r2),
       iiQuantiles: { p10: iiQ[0], p25: iiQ[1], p50: iiQ[2], p75: iiQ[3], p90: iiQ[4] },
       fittedAt,
     };
-    report[platform][tc] = { baseline, bins: curveFit.bins, transfer: tr, iiQuantiles: iiQ };
+    report[platform][tc] = { baseline, bins: curveFit.bins, gamesBins: gamesFit.bins, transfer: tr, iiQuantiles: iiQ };
 
     // --- printout -----------------------------------------------------------
     const tw = Object.entries(transfer).filter(([, w]) => w > 0).map(([t, w]) => `${t}×${w}`).join(' + ');
@@ -140,6 +147,10 @@ for (const [platform, tcs] of Object.entries(PLATFORM_TCS)) {
       `    start level ${baseline.start}` +
         (startBorrowed ? ` (no beginners here – borrowed; own estimate was ${curveFit.start})` : '') +
         ` · difficulty measured up to ${baseline.reliableMax}, estimated above`,
+    );
+    console.log(
+      `    games curve: ln(G) = ${gamesFit.a} + ${gamesFit.b}·√t(r) (R² ${gamesFit.r2.toFixed(3)}, scale ${baseline.scale}) · ` +
+        `typical games at 1100/1500/2000/2500: ${[1100, 1500, 2000, 2500].map((r) => Math.round(typicalGames(baseline, r))).join('/')}`,
     );
     console.log('    eff. games   median rating   typical   p25 – p75     players');
     for (const b of curveFit.bins) {
